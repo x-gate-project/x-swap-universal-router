@@ -1,0 +1,173 @@
+name: Deploy contracts
+run-name: Deploy contracts to ${{ inputs.environment }} environment by @${{ github.actor }}
+
+# Deploys Universal Router v2 to Japan Open Chain with script/deployParameters/DeployJOC.s.sol.
+# Environments:
+#   test         = JOC sandbox (chain 1337). JOC testnet 10081 runs Geth 1.11.6 without Cancun
+#                  opcodes (x-gate-project/x-swap-ui#114), and Universal Router v2 builds for
+#                  cancun. The sandbox runs Geth 1.16.8 with them, and has Permit2 and WJOCT, but
+#                  no x-swap V2 / V3 factories: leave those inputs empty there.
+#   stage / prod = JOC mainnet (81). V2 / V3 default to the x-swap factories.
+# Secrets per environment: PRIVATE_KEY, and JSON_RPC_URL for stage / prod. test uses the public
+# sandbox RPC below.
+# An empty address input means the protocol is unsupported on that chain: the router gets the
+# UnsupportedProtocol contract in its place.
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Select deployment environment"
+        required: true
+        default: test
+        type: choice
+        options:
+          - test
+          - stage
+          - prod
+      v4PoolManager:
+        description: "v4 PoolManager (from the x-swap-v4-core deploy). Empty = no v4"
+        required: false
+        type: string
+      v4PositionManager:
+        description: "v4 PositionManager (from the x-swap-v4-periphery deploy). Empty = no v3 -> v4 migration"
+        required: false
+        type: string
+      v2Factory:
+        description: "V2 factory. Empty = x-swap V2 on JOC mainnet, none on the sandbox"
+        required: false
+        type: string
+      v3Factory:
+        description: "V3 factory. Empty = x-swap V3 on JOC mainnet, none on the sandbox"
+        required: false
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    name: Deploy Universal Router (${{ inputs.environment }})
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    env:
+      RPC_URL: ${{ inputs.environment == 'test' && 'https://rpc-1.sandbox1.japanopenchain.org:8545/' || secrets.JSON_RPC_URL }}
+      DEPLOY_ENV: ${{ inputs.environment }}
+      PERMIT2: "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+      V4_POOL_MANAGER_INPUT: ${{ inputs.v4PoolManager }}
+      V4_POSITION_MANAGER_INPUT: ${{ inputs.v4PositionManager }}
+      V2_FACTORY_INPUT: ${{ inputs.v2Factory }}
+      V3_FACTORY_INPUT: ${{ inputs.v3Factory }}
+    steps:
+      - name: Select chain parameters
+        run: |
+          case "$DEPLOY_ENV" in
+            # 1337 is also the Hardhat/Anvil local default; the RPC URL above pins the sandbox.
+            # WJOCT on the sandbox: same bytecode as the JOC testnet WJOC, deployed with CREATE2 (salt 0).
+            test)
+              echo "EXPECTED_CHAIN_ID=1337" >> "$GITHUB_ENV"
+              echo "WETH9=0x2d29009657e6e83581aA23d6d4D8D37Fa4c053CD" >> "$GITHUB_ENV"
+              v2_default=""
+              v3_default=""
+              ;;
+            # x-swap V2 / V3 factories on JOC mainnet (x-swap-api packages/shared/config/mainnet.yaml).
+            stage|prod)
+              echo "EXPECTED_CHAIN_ID=81" >> "$GITHUB_ENV"
+              echo "WETH9=0x03527b82f384184097295fc60be0B59B8FE06E00" >> "$GITHUB_ENV"
+              v2_default="0x936e3Dc5F46a0fE1BdE6dB255e97B88fB675fEC2"
+              v3_default="0x20A49214692A43CF6223b119385af63a21BdF4F7"
+              ;;
+            *) echo "::error::Unknown environment $DEPLOY_ENV"; exit 1 ;;
+          esac
+          for input in "$V4_POOL_MANAGER_INPUT" "$V4_POSITION_MANAGER_INPUT" "$V2_FACTORY_INPUT" "$V3_FACTORY_INPUT"; do
+            if [ -n "$input" ] && ! [[ "$input" =~ ^0x[0-9a-fA-F]{40}$ ]]; then
+              echo "::error::Not an address: $input"
+              exit 1
+            fi
+          done
+          # The deploy script reads the zero address as unsupported; an empty string would not parse.
+          zero=0x0000000000000000000000000000000000000000
+          {
+            echo "V2_FACTORY=${V2_FACTORY_INPUT:-${v2_default:-$zero}}"
+            echo "V3_FACTORY=${V3_FACTORY_INPUT:-${v3_default:-$zero}}"
+            echo "V4_POOL_MANAGER=${V4_POOL_MANAGER_INPUT:-$zero}"
+            echo "V4_POSITION_MANAGER=${V4_POSITION_MANAGER_INPUT:-$zero}"
+          } >> "$GITHUB_ENV"
+
+      - name: Checkout code
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          submodules: recursive
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@50d5a8956f2e319df19e6b57539d7e2acb9f8c1e # v1.5.0
+        with:
+          version: v1.4.3
+
+      - name: Check chain id and Cancun support
+        run: |
+          chain_id=$(cast chain-id --rpc-url "$RPC_URL")
+          if [ "$chain_id" != "$EXPECTED_CHAIN_ID" ]; then
+            echo "::error::RPC points at chain $chain_id, expected $EXPECTED_CHAIN_ID for $DEPLOY_ENV"
+            exit 1
+          fi
+          # Universal Router v2 needs transient storage (EIP-1153). This init code runs
+          # PUSH1 1, PUSH1 0, TSTORE, PUSH1 0, TLOAD and returns the loaded word.
+          if ! cast call --rpc-url "$RPC_URL" --create 0x600160005d60005c60005260206000f3 > /dev/null; then
+            echo "::error::Chain $chain_id does not support Cancun opcodes (TSTORE/TLOAD). Universal Router v2 cannot be deployed there."
+            exit 1
+          fi
+          echo "Chain $chain_id supports Cancun"
+
+      - name: Compile contracts
+        run: forge build
+
+      - name: Deploy Universal Router
+        env:
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+        run: |
+          # forge estimates the tip from eth_feeHistory, which falls to 1 wei on chains with empty
+          # blocks (the sandbox), and the sealer never includes such txs. Use the node's suggestion.
+          # forge's own max fee estimate stays below that tip, so set the max fee too: 2 x base fee + tip.
+          priority_fee=$(cast to-dec "$(cast rpc --rpc-url "$RPC_URL" eth_maxPriorityFeePerGas | tr -d '"')")
+          base_fee=$(cast base-fee --rpc-url "$RPC_URL")
+          max_fee=$((2 * base_fee + priority_fee))
+          echo "Priority fee: $priority_fee wei, max fee: $max_fee wei"
+          forge script script/deployParameters/DeployJOC.s.sol:DeployJOC \
+            --rpc-url "$RPC_URL" \
+            --private-key "0x${PRIVATE_KEY#0x}" \
+            --priority-gas-price "$priority_fee" \
+            --with-gas-price "$max_fee" \
+            --broadcast \
+            --slow
+
+      - name: Write deployed addresses to the job summary
+        if: success()
+        run: |
+          {
+            echo "### Deployed to chain $EXPECTED_CHAIN_ID ($DEPLOY_ENV)"
+            echo
+            echo "| Parameter | Address |"
+            echo "|---|---|"
+            echo "| Permit2 | \`$PERMIT2\` |"
+            echo "| WETH9 | \`$WETH9\` |"
+            echo "| V2 factory | \`$V2_FACTORY\` |"
+            echo "| V3 factory | \`$V3_FACTORY\` |"
+            echo "| v4 PoolManager | \`$V4_POOL_MANAGER\` |"
+            echo "| v4 PositionManager | \`$V4_POSITION_MANAGER\` |"
+            echo
+            echo "Zero = unsupported (routed to UnsupportedProtocol)."
+            echo
+            echo "| Contract | Address |"
+            echo "|---|---|"
+            jq -r '.transactions[] | select(.transactionType == "CREATE" or .transactionType == "CREATE2") | "| \(.contractName) | `\(.contractAddress)` |"' \
+              "broadcast/DeployJOC.s.sol/$EXPECTED_CHAIN_ID/run-latest.json"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload broadcast files
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: broadcast-${{ inputs.environment }}
+          path: broadcast/DeployJOC.s.sol/
+          if-no-files-found: ignore
