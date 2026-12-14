@@ -115,9 +115,8 @@ contract RehearseV4 is Script {
 
     function _mint(PoolKey memory key) internal {
         bool native = key.currency0 == NATIVE;
-        bytes memory actions = native
-            ? abi.encodePacked(MINT_POSITION, SETTLE_PAIR, SWEEP)
-            : abi.encodePacked(MINT_POSITION, SETTLE_PAIR);
+        bytes memory actions =
+            native ? abi.encodePacked(MINT_POSITION, SETTLE_PAIR, SWEEP) : abi.encodePacked(MINT_POSITION, SETTLE_PAIR);
         bytes[] memory params = new bytes[](native ? 3 : 2);
         params[0] = abi.encode(key, TICK_LOWER, TICK_UPPER, LIQUIDITY, MAX_IN, MAX_IN, me, bytes(''));
         params[1] = abi.encode(key.currency0, key.currency1);
