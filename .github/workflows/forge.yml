@@ -54,9 +54,17 @@ jobs:
           forge build --sizes
         id: build
 
+      # The fork suites need an Ethereum mainnet archive RPC in the FORK_URL secret. Without it (as in
+      # x-gate-project forks), run every other suite and say which ones were skipped.
       - name: Run Forge tests
         run: |
-          forge test --isolate -vvv
+          if [ -n "$FORK_URL" ]; then
+            forge test --isolate -vvv
+          else
+            fork_suites='^(V2DaiWeth|V2MockMock|V2MockWeth|V2WethApe|SwapProxyTest|ChainedActionsFork)$'
+            echo "::warning::FORK_URL is not set: skipping the mainnet fork suites $fork_suites"
+            forge test --isolate -vvv --no-match-contract "$fork_suites"
+          fi
         id: test
         env:
           FORK_URL: ${{ secrets.FORK_URL }}

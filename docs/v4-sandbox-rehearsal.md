@@ -60,7 +60,14 @@ forge script script/RehearseV4.s.sol:RehearseV4 --rpc-url http://127.0.0.1:8599 
 Set `UNIVERSAL_ROUTER=<address>` to rehearse another router deploy (for example one deployed on the anvil
 fork with `script/deployParameters/DeployJOC.s.sol`).
 
-On the sandbox:
+On the sandbox, from GitHub Actions with the `test` environment's key (no local key needed):
+
+```sh
+gh workflow run deploy-contracts.yml --ref x-main -f environment=test -f task=rehearse-v4 \
+  [-f universalRouter=<address>]
+```
+
+The job summary lists the logs and every transaction. Or locally:
 
 ```sh
 forge script script/RehearseV4.s.sol:RehearseV4 \
@@ -85,6 +92,22 @@ Each run deploys new tokens, so the token addresses and pool ids change from run
   two-hop swap moved token1 only: no token0 transfer, so flash accounting holds.
 - `@uniswap/v4-sdk@2.4.7` calldata with `URVersion.V2_1_2` (`V4Planner.addAction`): ERC-20 single hop and
   native two hops succeed on the fork. The same swap encoded with `URVersion.V2_0` (5-field params) reverts.
+- Sandbox broadcast ([run](https://github.com/x-gate-project/x-swap-universal-router/actions/runs/49715975278),
+  `task=rehearse-v4`): all 18 transactions succeeded, blocks 33327313-33327330, sender
+  `0xa66Be233CF5a5193b54fFfbF8C20754dF73c70Df`.
+
+  | Item | Value |
+  |---|---|
+  | token0 (XTA) | `0xA0cC018aE1b8177C55D1a0898C63A6B7fA687a5C` |
+  | token1 (XTB) | `0xdDC28B3f6E59F212C2847D050b27C5562B37A9bF` |
+  | Position NFTs | token ids 6 (ERC-20 pool) and 7 (native pool) |
+
+  | Swap | In | Out | Transaction |
+  |---|---|---|---|
+  | ERC-20 -> ERC-20 | 0.1 token0 | 0.099600698104 token1 | `0x2787a7d119a50527abbc01d14c9f784dda90820b3383349092547a445167bf1c` |
+  | native in | 0.1 JOC | 0.099600698104 token0 | `0x8880742bf71057f95ea185a3cc051e6b25b07b1a802f6fd5f4792432e9a06bae` |
+  | native out | 0.1 token0 | about 0.0998 JOC | `0xa36fd496c224ed3de76410a5e3566b8482757b10d529a42bd8f089c153afaeac` |
+  | two hops JOC -> token0 -> token1 | 0.1 JOC | 0.099006163214 token1, token0 unchanged | `0x587db8d12cabc5239baa38a16d83670c6e0389b6c71f1acb972c6525fcfeed5d` |
 - Sandbox, router `0xa3B15Ad6a07587F1460Bbcf4c37E8Ce6E1AE4660`: `poolManager()` and `V4_POSITION_MANAGER()`
   return the PoolManager and PositionManager above; the runtime is 24,380 bytes (upstream 2.1.2 artifact).
   SDK-encoded native single-hop (JOC -> XTA) and two-hop (JOC -> XTA -> XTB) swaps succeed as `eth_call`

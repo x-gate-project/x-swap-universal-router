@@ -12,6 +12,9 @@ run-name: Deploy contracts to ${{ inputs.environment }} environment by @${{ gith
 # sandbox RPC below.
 # An empty address input means the protocol is unsupported on that chain: the router gets the
 # UnsupportedProtocol contract in its place.
+# task = rehearse-v4 runs script/RehearseV4.s.sol on the sandbox instead (test only, see
+# docs/v4-sandbox-rehearsal.md): it deploys test tokens, creates v4 pools and swaps through the router
+# given in universalRouter (empty = the script's default). The sender needs about 11.1 JOC.
 
 on:
   workflow_dispatch:
@@ -25,6 +28,18 @@ on:
           - test
           - stage
           - prod
+      task:
+        description: "deploy = deploy the router; rehearse-v4 = run the v4 rehearsal on the sandbox (test only)"
+        required: true
+        default: deploy
+        type: choice
+        options:
+          - deploy
+          - rehearse-v4
+      universalRouter:
+        description: "rehearse-v4 only: router to swap through. Empty = the script's default"
+        required: false
+        type: string
       v4PoolManager:
         description: "v4 PoolManager (from the x-swap-v4-core deploy). Empty = no v4"
         required: false
@@ -48,6 +63,7 @@ permissions:
 jobs:
   deploy:
     name: Deploy Universal Router (${{ inputs.environment }})
+    if: inputs.task == 'deploy'
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     env:
@@ -181,4 +197,99 @@ jobs:
         with:
           name: broadcast-${{ inputs.environment }}
           path: broadcast/DeployJOC.s.sol/
+          if-no-files-found: ignore
+
+  rehearse-v4:
+    name: Rehearse v4 swaps (${{ inputs.environment }})
+    if: inputs.task == 'rehearse-v4'
+    environment: ${{ inputs.environment }}
+    runs-on: ubuntu-latest
+    env:
+      RPC_URL: https://rpc-1.sandbox1.japanopenchain.org:8545/
+      UNIVERSAL_ROUTER_INPUT: ${{ inputs.universalRouter }}
+    steps:
+      - name: Check inputs
+        run: |
+          # The script's pool, position and router addresses are the sandbox's.
+          if [ "${{ inputs.environment }}" != "test" ]; then
+            echo "::error::rehearse-v4 runs on the JOC sandbox only (environment test)"
+            exit 1
+          fi
+          if [ -n "$UNIVERSAL_ROUTER_INPUT" ]; then
+            if ! [[ "$UNIVERSAL_ROUTER_INPUT" =~ ^0x[0-9a-fA-F]{40}$ ]]; then
+              echo "::error::Not an address: $UNIVERSAL_ROUTER_INPUT"
+              exit 1
+            fi
+            echo "UNIVERSAL_ROUTER=$UNIVERSAL_ROUTER_INPUT" >> "$GITHUB_ENV"
+          fi
+
+      - name: Checkout code
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+        with:
+          submodules: recursive
+
+      - name: Setup Node
+        uses: actions/setup-node@7c12f8017d5436eb855f1ed4399f037a36fbd9e8 # v2
+        with:
+          node-version: 18.x
+
+      - name: Install dependencies
+        run: |
+          npm install -g yarn
+          yarn install --frozen-lockfile
+
+      - name: Install Foundry
+        uses: foundry-rs/foundry-toolchain@50d5a8956f2e319df19e6b57539d7e2acb9f8c1e # v1.5.0
+        with:
+          version: v1.4.3
+
+      - name: Check chain id
+        run: |
+          chain_id=$(cast chain-id --rpc-url "$RPC_URL")
+          if [ "$chain_id" != "1337" ]; then
+            echo "::error::RPC points at chain $chain_id, expected the sandbox (1337)"
+            exit 1
+          fi
+
+      - name: Run the rehearsal
+        env:
+          PRIVATE_KEY: ${{ secrets.PRIVATE_KEY }}
+        run: |
+          # Same fee logic as the deploy job: forge's own estimate is too low for the sandbox sealer.
+          priority_fee=$(cast to-dec "$(cast rpc --rpc-url "$RPC_URL" eth_maxPriorityFeePerGas | tr -d '"')")
+          base_fee=$(cast base-fee --rpc-url "$RPC_URL")
+          max_fee=$((2 * base_fee + priority_fee))
+          echo "Priority fee: $priority_fee wei, max fee: $max_fee wei"
+          forge script script/RehearseV4.s.sol:RehearseV4 \
+            --rpc-url "$RPC_URL" \
+            --private-key "0x${PRIVATE_KEY#0x}" \
+            --priority-gas-price "$priority_fee" \
+            --with-gas-price "$max_fee" \
+            --broadcast \
+            --slow | tee rehearsal.log
+
+      - name: Write the transactions to the job summary
+        if: success()
+        run: |
+          {
+            echo "### v4 rehearsal on the JOC sandbox"
+            echo
+            echo '```'
+            sed -n '/== Logs ==/,/^$/p' rehearsal.log
+            echo '```'
+            echo
+            echo "| # | Function | Contract | Transaction | Status |"
+            echo "|---|---|---|---|---|"
+            jq -r '(.receipts | map({(.transactionHash): .status}) | add) as $status
+              | .transactions | to_entries[]
+              | "| \(.key + 1) | \(.value.function // .value.transactionType) | `\(.value.contractAddress // .value.transaction.to)` | `\(.value.hash)` | \($status[.value.hash]) |"' \
+              broadcast/RehearseV4.s.sol/1337/run-latest.json
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload broadcast files
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: rehearsal-${{ inputs.environment }}
+          path: broadcast/RehearseV4.s.sol/
           if-no-files-found: ignore
