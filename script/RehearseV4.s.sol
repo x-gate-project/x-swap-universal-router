@@ -67,7 +67,7 @@ contract RehearseV4 is Script {
     address constant POOL_MANAGER = 0x39ef05622E24E5e9201F03043FbEbE9Cae886229;
     address constant POSITION_MANAGER = 0xADcd34Ae3a2e3282524e734e38510084bB14B902;
     // Universal Router 2.1.2 on the sandbox; override with UNIVERSAL_ROUTER to rehearse another deploy.
-    address constant DEFAULT_UNIVERSAL_ROUTER = 0x98188D4b26Ba37Da77B87e4B667da0C0C87cbED6;
+    address constant DEFAULT_UNIVERSAL_ROUTER = 0xa3B15Ad6a07587F1460Bbcf4c37E8Ce6E1AE4660;
     address constant PERMIT2 = 0x000000000022D473030F116dDEE9F6B43aC78BA3;
     address constant NATIVE = address(0);
 

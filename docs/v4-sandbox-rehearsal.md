@@ -6,6 +6,13 @@ JOC testnet (10081) has no Cancun opcodes yet, so v4 cannot run there.
 
 Script: [`script/RehearseV4.s.sol`](../script/RehearseV4.s.sol).
 
+The router is Universal Router **2.1.2** (upstream tag `2.1.2`, v4-periphery `545a5d2`), chosen in
+x-gate-project/x-swap-ui#125. Its v4 swap params match `URVersion.V2_1_2` in `@uniswap/v4-sdk` /
+`@uniswap/universal-router-sdk`: single-hop params carry `uint256 minHopPriceX36`, multi-hop params
+`uint256[] minHopPriceX36` (zero / empty disables the per-hop check). The first sandbox router
+(`0x98188D4b26Ba37Da77B87e4B667da0C0C87cbED6`, v4-periphery `3779387`) used a pre-release layout that no
+SDK version encodes; it is superseded.
+
 ## Contracts used
 
 | Contract | Address | Deployed by |
@@ -15,7 +22,8 @@ Script: [`script/RehearseV4.s.sol`](../script/RehearseV4.s.sol).
 | PositionDescriptor | `0x3a9495f5c0b52df30f224257b8b965fd94a97bbb` | x-swap-v4-periphery deploy workflow |
 | V4Quoter | `0x4f765e452e44761a0e19264707e1ed32564f49bb` | x-swap-v4-periphery deploy workflow |
 | StateView | `0x4b6b493aac291384a9b4886e212e717c1c8c6899` | x-swap-v4-periphery deploy workflow |
-| UniversalRouter | `0x98188D4b26Ba37Da77B87e4B667da0C0C87cbED6` | this repo's deploy workflow |
+| UniversalRouter 2.1.2 | `0xa3B15Ad6a07587F1460Bbcf4c37E8Ce6E1AE4660` | this repo's deploy workflow ([run](https://github.com/x-gate-project/x-swap-universal-router/actions/runs/49708943408)), block 33326219 |
+| UnsupportedProtocol | `0x7c8166BED8ccc4c97cF09403436f8bea92eC3C10` | same run (V2, V3 and the Across SpokePool map to it) |
 | Permit2 | `0x000000000022D473030F116dDEE9F6B43aC78BA3` | already on the sandbox |
 
 ## What the script does
@@ -32,6 +40,8 @@ Script: [`script/RehearseV4.s.sol`](../script/RehearseV4.s.sol).
    - ERC-20 -> ERC-20 (token0 -> token1), paid through Permit2
    - native in (JOC -> token0), paid with `msg.value`
    - native out (token0 -> JOC)
+6. Swaps 0.1 JOC through two pools in one `SWAP_EXACT_IN` (JOC -> token0 -> token1), which exercises the
+   multi-hop param layout.
 
 The mixed V3 -> V4 route from #118 is not covered: the sandbox has no V3 factory, so the router was
 deployed with V3 mapped to `UnsupportedProtocol`.
@@ -47,6 +57,9 @@ forge script script/RehearseV4.s.sol:RehearseV4 --rpc-url http://127.0.0.1:8599 
   --sender <sender> --unlocked --broadcast --slow
 ```
 
+Set `UNIVERSAL_ROUTER=<address>` to rehearse another router deploy (for example one deployed on the anvil
+fork with `script/deployParameters/DeployJOC.s.sol`).
+
 On the sandbox:
 
 ```sh
@@ -56,7 +69,7 @@ forge script script/RehearseV4.s.sol:RehearseV4 \
   --with-gas-price 3gwei --priority-gas-price 2gwei
 ```
 
-The sender needs about 11 JOC (10 JOC is sent with the native-pool mint; the unused part is refunded).
+The sender needs about 11.1 JOC (10 JOC is sent with the native-pool mint; the unused part is refunded).
 
 Set the gas price explicitly. The sandbox base fee is a few wei, so forge prices transactions at about
 15 wei with a 1 wei tip, and the sandbox miner does not include them: they stay pending for good. If
@@ -65,7 +78,19 @@ before running again.
 
 Each run deploys new tokens, so the token addresses and pool ids change from run to run.
 
-## Result (2026-12-11)
+## Result with Universal Router 2.1.2 (2026-12-16)
+
+- Anvil fork of the sandbox: router 2.1.2 deployed with `DeployJOC.s.sol` (it landed at the same address as
+  the later sandbox deploy, same deployer nonce), then this script ran all four swaps successfully. The
+  two-hop swap moved token1 only: no token0 transfer, so flash accounting holds.
+- `@uniswap/v4-sdk@2.4.7` calldata with `URVersion.V2_1_2` (`V4Planner.addAction`): ERC-20 single hop and
+  native two hops succeed on the fork. The same swap encoded with `URVersion.V2_0` (5-field params) reverts.
+- Sandbox, router `0xa3B15Ad6a07587F1460Bbcf4c37E8Ce6E1AE4660`: `poolManager()` and `V4_POSITION_MANAGER()`
+  return the PoolManager and PositionManager above; the runtime is 24,380 bytes (upstream 2.1.2 artifact).
+  SDK-encoded native single-hop (JOC -> XTA) and two-hop (JOC -> XTA -> XTB) swaps succeed as `eth_call`
+  against the pools from the 2026-12-11 run.
+
+## Result with the first sandbox router (2026-12-11, superseded)
 
 Sender `0xa66Be233CF5a5193b54fFfbF8C20754dF73c70Df`, blocks 33240836-33240852, all 17 transactions
 succeeded.
