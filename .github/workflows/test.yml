@@ -46,7 +46,14 @@ jobs:
       - name: Compile
         run: yarn compile
 
+      # Every Hardhat integration test forks Ethereum mainnet through the FORK_URL secret. Without it
+      # (as in x-gate-project forks), the job only checks that the contracts compile.
       - name: Run Integration tests
-        run: yarn test:hardhat
+        run: |
+          if [ -z "$FORK_URL" ]; then
+            echo "::warning::FORK_URL is not set: skipping the Hardhat mainnet fork tests"
+            exit 0
+          fi
+          yarn test:hardhat
         env:
           FORK_URL: ${{ secrets.FORK_URL }}
