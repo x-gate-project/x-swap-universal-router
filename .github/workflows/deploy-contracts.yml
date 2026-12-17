@@ -3,16 +3,18 @@ run-name: Deploy contracts to ${{ inputs.environment }} environment by @${{ gith
 
 # Deploys Universal Router v2 to Japan Open Chain with script/deployParameters/DeployJOC.s.sol.
 # Environments:
-#   test         = JOC sandbox (chain 1337). JOC testnet 10081 runs Geth 1.11.6 without Cancun
-#                  opcodes (x-gate-project/x-swap-ui#114), and Universal Router v2 builds for
-#                  cancun. The sandbox runs Geth 1.16.8 with them, and has Permit2 and WJOCT, but
-#                  no x-swap V2 / V3 factories: leave those inputs empty there.
-#   stage / prod = JOC mainnet (81). V2 / V3 default to the x-swap factories.
-# Secrets per environment: PRIVATE_KEY, and JSON_RPC_URL for stage / prod. test uses the public
-# sandbox RPC below.
+#   sandbox      = JOC sandbox (chain 1337), Geth 1.16.8 with Cancun opcodes. It has Permit2, WJOCT
+#                  and V2 / V3 factories (x-gate-project/x-swap-ui#130).
+#   test         = JOC testnet (10081). It runs Geth 1.11.6 without Cancun opcodes, and Universal
+#                  Router v2 builds for cancun, so the Cancun check below fails there until the
+#                  testnet upgrade (x-gate-project/x-swap-ui#114).
+#   stage / prod = JOC mainnet (81).
+# V2 / V3 default to the factories of the chosen chain.
+# Secrets per environment: PRIVATE_KEY and JSON_RPC_URL. sandbox falls back to the public sandbox
+# RPC when JSON_RPC_URL is empty.
 # An empty address input means the protocol is unsupported on that chain: the router gets the
 # UnsupportedProtocol contract in its place.
-# task = rehearse-v4 runs script/RehearseV4.s.sol on the sandbox instead (test only, see
+# task = rehearse-v4 runs script/RehearseV4.s.sol on the sandbox instead (sandbox only, see
 # docs/v4-sandbox-rehearsal.md): it deploys test tokens, creates v4 pools and swaps through the router
 # given in universalRouter (empty = the script's default). The sender needs about 11.1 JOC.
 
@@ -22,14 +24,15 @@ on:
       environment:
         description: "Select deployment environment"
         required: true
-        default: test
+        default: sandbox
         type: choice
         options:
+          - sandbox
           - test
           - stage
           - prod
       task:
-        description: "deploy = deploy the router; rehearse-v4 = run the v4 rehearsal on the sandbox (test only)"
+        description: "deploy = deploy the router; rehearse-v4 = run the v4 rehearsal on the sandbox (sandbox only)"
         required: true
         default: deploy
         type: choice
@@ -49,11 +52,11 @@ on:
         required: false
         type: string
       v2Factory:
-        description: "V2 factory. Empty = x-swap V2 on JOC mainnet, none on the sandbox"
+        description: "V2 factory. Empty = the V2 factory of the chosen chain"
         required: false
         type: string
       v3Factory:
-        description: "V3 factory. Empty = x-swap V3 on JOC mainnet, none on the sandbox"
+        description: "V3 factory. Empty = the V3 factory of the chosen chain"
         required: false
         type: string
 
@@ -67,7 +70,7 @@ jobs:
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     env:
-      RPC_URL: ${{ inputs.environment == 'test' && 'https://rpc-1.sandbox1.japanopenchain.org:8545/' || secrets.JSON_RPC_URL }}
+      RPC_URL: ${{ secrets.JSON_RPC_URL || (inputs.environment == 'sandbox' && 'https://rpc-1.sandbox1.japanopenchain.org:8545/' || '') }}
       DEPLOY_ENV: ${{ inputs.environment }}
       PERMIT2: "0x000000000022D473030F116dDEE9F6B43aC78BA3"
       V4_POOL_MANAGER_INPUT: ${{ inputs.v4PoolManager }}
@@ -78,13 +81,21 @@ jobs:
       - name: Select chain parameters
         run: |
           case "$DEPLOY_ENV" in
-            # 1337 is also the Hardhat/Anvil local default; the RPC URL above pins the sandbox.
+            # 1337 is also the Hardhat/Anvil local default; the RPC URL pins the sandbox.
             # WJOCT on the sandbox: same bytecode as the JOC testnet WJOC, deployed with CREATE2 (salt 0).
-            test)
+            # V2 / V3 factories on the sandbox: x-gate-project/x-swap-ui#130.
+            sandbox)
               echo "EXPECTED_CHAIN_ID=1337" >> "$GITHUB_ENV"
               echo "WETH9=0x2d29009657e6e83581aA23d6d4D8D37Fa4c053CD" >> "$GITHUB_ENV"
-              v2_default=""
-              v3_default=""
+              v2_default="0xcb4d9616a02042081906dFbaB3daf8695a1c3245"
+              v3_default="0xd9512C8b1f1F194C71b2BfDe8ef598Bced4D780f"
+              ;;
+            # x-swap V2 / V3 factories on JOC testnet (x-swap-api packages/shared/config/default.yaml).
+            test)
+              echo "EXPECTED_CHAIN_ID=10081" >> "$GITHUB_ENV"
+              echo "WETH9=0x8B85219c0767Ce4FA5ae5944d71aB4a3De27090d" >> "$GITHUB_ENV"
+              v2_default="0x43bFE3948b41B045261E5A697bbfad00d8328130"
+              v3_default="0x5B7be42E224C3d800aa0d1a2422f8a46691d0Eb8"
               ;;
             # x-swap V2 / V3 factories on JOC mainnet (x-swap-api packages/shared/config/mainnet.yaml).
             stage|prod)
@@ -205,14 +216,14 @@ jobs:
     environment: ${{ inputs.environment }}
     runs-on: ubuntu-latest
     env:
-      RPC_URL: https://rpc-1.sandbox1.japanopenchain.org:8545/
+      RPC_URL: ${{ secrets.JSON_RPC_URL || 'https://rpc-1.sandbox1.japanopenchain.org:8545/' }}
       UNIVERSAL_ROUTER_INPUT: ${{ inputs.universalRouter }}
     steps:
       - name: Check inputs
         run: |
           # The script's pool, position and router addresses are the sandbox's.
-          if [ "${{ inputs.environment }}" != "test" ]; then
-            echo "::error::rehearse-v4 runs on the JOC sandbox only (environment test)"
+          if [ "${{ inputs.environment }}" != "sandbox" ]; then
+            echo "::error::rehearse-v4 runs on the JOC sandbox only (environment sandbox)"
             exit 1
           fi
           if [ -n "$UNIVERSAL_ROUTER_INPUT" ]; then

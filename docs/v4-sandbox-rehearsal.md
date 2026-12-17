@@ -60,10 +60,10 @@ forge script script/RehearseV4.s.sol:RehearseV4 --rpc-url http://127.0.0.1:8599 
 Set `UNIVERSAL_ROUTER=<address>` to rehearse another router deploy (for example one deployed on the anvil
 fork with `script/deployParameters/DeployJOC.s.sol`).
 
-On the sandbox, from GitHub Actions with the `test` environment's key (no local key needed):
+On the sandbox, from GitHub Actions with the `sandbox` environment's key (no local key needed):
 
 ```sh
-gh workflow run deploy-contracts.yml --ref x-main -f environment=test -f task=rehearse-v4 \
+gh workflow run deploy-contracts.yml --ref x-main -f environment=sandbox -f task=rehearse-v4 \
   [-f universalRouter=<address>]
 ```
 
